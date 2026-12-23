@@ -46,7 +46,7 @@ nav button[aria-current]{background:var(--accent);color:var(--sur);border-color:
 <audio id="lecteur" controls hidden style="width:100%"></audio>
 <a class="b" id="dl" hidden>Télécharger l’audio</a>
 <label for="fichier">Ou choisir un audio du téléphone</label><input type="file" id="fichier" accept="audio/*">
-<button id="trans">Transcrire et préparer le compte rendu</button>
+<button id="trans">Préparer le compte rendu</button>
 </section>
 <details hidden><summary>Chronomètre de l’ordre du jour</summary>
 <section id="chrono">
@@ -100,9 +100,61 @@ $('suivant').onclick=()=>{
 let magneto=null,dictee=null,morceaux=[],audio=null,occupe=false,compteur=null,modele=null;
 const mmss=n=>String(Math.floor(n/60)).padStart(2,'0')+':'+String(n%60).padStart(2,'0');
 const dire=t=>$('voix').textContent=t;
+// Transcription dans un « worker » : la page reste utilisable pendant le calcul
+const code=`let m,file=Promise.resolve();
+onmessage=e=>{file=file.then(async()=>{
+ const {id,son}=e.data;
+ try{
+  if(!m){
+   const {pipeline}=await import('https://cdn.jsdelivr.net/npm/@huggingface/transformers@3.7.1');
+   m=await pipeline('automatic-speech-recognition','Xenova/whisper-base',{dtype:'q8',progress_callback:x=>{if(x.status==='progress')postMessage({charge:Math.round(x.progress)})}});
+  }
+  const r=await m(son,{language:'french',task:'transcribe',chunk_length_s:30,stride_length_s:5});
+  postMessage({id,texte:r.text.trim()});
+ }catch(err){postMessage({id,erreur:true})}
+})}`;
+let ouvrier=null,numero=0,attente=new Map(),segment=null,direct=false,minuterie=null,echecs=0,transcrit=false;
+async function transcrire(blob){
+ const ctx=new AudioContext({sampleRate:16000});
+ let son;try{son=(await ctx.decodeAudioData(await blob.arrayBuffer())).getChannelData(0).slice()}finally{ctx.close()}
+ if(!ouvrier){
+  ouvrier=new Worker(URL.createObjectURL(new Blob([code],{type:'text/javascript'})),{type:'module'});
+  ouvrier.onmessage=e=>{
+   const d=e.data;if(d.charge!==undefined){dire(`Téléchargement du modèle : ${d.charge} %`);return}
+   const a=attente.get(d.id);attente.delete(d.id);d.erreur?a.non(new Error('modele')):a.oui(d.texte);
+  };
+ }
+ return new Promise((oui,non)=>{const id=++numero;attente.set(id,{oui,non});ouvrier.postMessage({id,son},[son.buffer])});
+}
+function ranger(texte){
+ const phrases=texte.split(/(?<=[.!?])\s+/).filter(Boolean);
+ const ajouter=(id,l)=>{if(l.length)$(id).value=[$(id).value.trim(),...l].filter(Boolean).join('\n')};
+ ajouter('notes',phrases);
+ ajouter('decisions',phrases.filter(x=>/décid|convenu|validé|retenu|adopté/i.test(x)));
+ ajouter('actions',phrases.filter(x=>/\b(doit|devra|devons|se charge|s.occupe)/i.test(x)));
+ garder();
+}
+let file=Promise.resolve(),restants=0;
+function enfiler(blob){
+ restants++;occupe=true;
+ file=file.then(async()=>{
+  try{const t=await transcrire(blob);if(t)ranger(t)}catch(e){echecs++}
+  restants--;occupe=restants>0;
+  if(echecs)dire(`${echecs} passage(s) non transcrit(s). Téléchargez l’audio pour le conserver.`);
+  else if(restants)dire(`Transcription en direct : ${restants} passage(s) en attente.`);
+  else dire(magneto?'Enregistrement et transcription en cours…':'Transcription terminée. Vérifiez le texte.');
+ });
+}
+function decouper(flux){
+ const r=new MediaRecorder(flux),parts=[];segment=r;
+ r.ondataavailable=e=>{if(e.data.size)parts.push(e.data)};
+ r.onstop=()=>{if(parts.length)enfiler(new Blob(parts,{type:r.mimeType}))};
+ r.start();
+}
+function finDirect(){clearInterval(minuterie);if(segment&&segment.state!=='inactive')segment.stop();segment=null}
 function oublier(){audio=null;$('duree').textContent='00:00';$('lecteur').hidden=$('dl').hidden=true;$('lecteur').removeAttribute('src')}
 $('rec').onclick=async()=>{
- if(magneto){if(magneto.state!=='inactive')magneto.stop();return}
+ if(magneto){if(magneto.state!=='inactive'){finDirect();magneto.stop()}return}
  if(occupe){dire('Transcription en cours, patientez.');return}
  if(dictee){dire('Arrêtez d’abord la dictée.');return}
  try{
@@ -115,10 +167,11 @@ $('rec').onclick=async()=>{
    flux.getTracks().forEach(t=>t.stop());magneto=null;audio=son;clearInterval(compteur);
    $('lecteur').src=$('dl').href=url;$('dl').download='reunion.'+(son.type.includes('mp4')?'m4a':'webm');
    $('lecteur').hidden=$('dl').hidden=false;$('rec').textContent='Enregistrer l’audio';
-   dire('Enregistrement terminé. Téléchargez-le avant de fermer la page.');
+   finDirect();dire('Enregistrement terminé. Téléchargez-le. La fin du texte arrive…');
   };
-  magneto.start(1000);const debut=Date.now();
-  compteur=setInterval(()=>$('duree').textContent=mmss(Math.floor((Date.now()-debut)/1000)),500);$('rec').textContent='Arrêter l’enregistrement';dire('Enregistrement en cours…');
+  magneto.start(1000);transcrit=true;echecs=0;decouper(flux);
+  minuterie=setInterval(()=>{const ancien=segment;decouper(flux);ancien.stop()},20000);const debut=Date.now();
+  compteur=setInterval(()=>$('duree').textContent=mmss(Math.floor((Date.now()-debut)/1000)),500);$('rec').textContent='Arrêter l’enregistrement';dire('Enregistrement en cours. Le texte arrive après environ 20 secondes.');
  }catch(e){magneto=null;dire('Micro indisponible. Autorisez-le, ou ouvrez le site en HTTPS dans Chrome.')}
  $('rec').disabled=false;
 };
@@ -137,36 +190,18 @@ window.addEventListener('beforeunload',e=>{if(magneto||!$('dl').hidden)e.prevent
 $('fichier').onchange=e=>{
  const f=e.target.files[0];
  if(!f||magneto||occupe)return;
- oublier();audio=f;$('lecteur').src=URL.createObjectURL(f);$('lecteur').hidden=false;
+ oublier();audio=f;transcrit=false;echecs=0;$('lecteur').src=URL.createObjectURL(f);$('lecteur').hidden=false;
  $('lecteur').onloadedmetadata=()=>{const d=$('lecteur').duration;if(isFinite(d))$('duree').textContent=mmss(Math.round(d))};
  dire('Audio prêt à transcrire.');e.target.value='';
 };
 $('trans').onclick=async()=>{
- if(occupe)return;
- if(magneto||dictee){dire('Arrêtez d’abord l’enregistrement ou la dictée.');return}
+ if(occupe||magneto||dictee){dire('Attendez la fin de l’enregistrement ou de la transcription.');return}
  if(!audio){dire('Enregistrez ou choisissez d’abord un audio.');return}
- const source=audio;occupe=true;$('trans').disabled=true;
- try{
-  if(!modele){
-   dire('Préparation (le premier téléchargement est lourd, utilisez le Wi-Fi)…');
-   const {pipeline}=await import('https://cdn.jsdelivr.net/npm/@huggingface/transformers@3.7.1');
-   modele=await pipeline('automatic-speech-recognition','Xenova/whisper-base',{dtype:'q8',progress_callback:x=>{if(x.status==='progress')dire(`Téléchargement : ${x.file} ${Math.round(x.progress)} %`)}});
-  }
-  dire('Transcription en cours. Gardez la page ouverte, cela peut être long…');
-  const ctx=new AudioContext({sampleRate:16000});
-  const son=await ctx.decodeAudioData(await source.arrayBuffer());ctx.close();
-  const r=await modele(son.getChannelData(0),{language:'french',task:'transcribe',chunk_length_s:30,stride_length_s:5});
-  const texte=r.text.trim();
-  if(!texte)throw new Error('vide');
-  const phrases=texte.split(/(?<=[.!?])\s+/);
-  const ajouter=(id,l)=>{if(l.length){$(id).value=[$(id).value.trim(),...l].filter(Boolean).join('\n')}};
-  ajouter('notes',phrases);
-  ajouter('decisions',phrases.filter(x=>/décid|convenu|validé|retenu|adopté/i.test(x)));
-  ajouter('actions',phrases.filter(x=>/\b(doit|devra|devons|se charge|s.occupe)/i.test(x)));
-  garder();dire('Transcription terminée. Vérifiez le texte.');
-  $('cr').click();aller('p3');
- }catch(e){dire('Transcription impossible. Vérifiez la connexion, essayez un audio plus court et utilisez Chrome sur GitHub Pages.')}
- occupe=false;$('trans').disabled=false;
+ if(transcrit&&!echecs){$('cr').click();aller('p3');return}
+ occupe=true;dire('Transcription en cours. Gardez la page ouverte…');
+ try{ranger(await transcrire(audio));transcrit=true;echecs=0;dire('Transcription terminée.');$('cr').click();aller('p3')}
+ catch(e){dire('Transcription impossible. Vérifiez la connexion et utilisez Chrome.')}
+ occupe=false;
 };
 $('cr').onclick=()=>{
  const bloc=(t,a)=>a.length?`\n${t}\n${a.map(x=>'- '+x).join('\n')}\n`:'';
