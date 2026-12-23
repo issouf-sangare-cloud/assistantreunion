@@ -1,0 +1,164 @@
+<!doctype html>
+<html lang="fr">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<title>Séance : assistant de réunion</title>
+<meta name="claude:search" content="Séance est un assistant de réunion avec ordre du jour chronométré, présences, notes, décisions et actions. Il rédige un compte rendu à copier ou à envoyer sur WhatsApp.">
+<style>
+:root{color-scheme:light;box-sizing:border-box;padding-top:env(safe-area-inset-top,0px);padding-bottom:env(safe-area-inset-bottom,0px);--fond:#f3f7f6;--carte:#fff;--texte:#102f2d;--accent:#0b6e66;--sur:#fff;--ligne:#bcd3cf;--alerte:#b3261e}
+@media(prefers-color-scheme:dark){:root:not([data-theme="light"]){color-scheme:dark;--fond:#0d1f1e;--carte:#15302e;--texte:#e8f5f3;--accent:#6fd6ca;--sur:#0d1f1e;--ligne:#2d524e;--alerte:#ff9c93}}
+:root[data-theme="dark"]{color-scheme:dark;--fond:#0d1f1e;--carte:#15302e;--texte:#e8f5f3;--accent:#6fd6ca;--sur:#0d1f1e;--ligne:#2d524e;--alerte:#ff9c93}
+html{scroll-padding-top:env(safe-area-inset-top,0px)}
+*{box-sizing:border-box}
+body{margin:0;background:var(--fond);color:var(--texte);font:17px/1.5 system-ui,sans-serif}
+main{max-width:40rem;margin:auto;padding:20px 16px}
+h1{font-size:2.6rem;margin:0}
+label{display:block;font-weight:700;margin-top:18px}
+input,textarea{width:100%;font:inherit;padding:10px;border:1px solid var(--ligne);border-radius:6px;background:var(--carte);color:var(--texte)}
+button,a.b{display:inline-block;font:inherit;font-weight:700;padding:10px 16px;margin:8px 6px 0 0;border:2px solid var(--accent);border-radius:6px;background:var(--accent);color:var(--sur);text-decoration:none;cursor:pointer}
+#chrono{border-block:3px solid var(--accent);padding:14px 0;margin-top:22px;text-align:center}
+#temps{font-size:4rem;font-weight:800;font-variant-numeric:tabular-nums;line-height:1.1}
+.fini{color:var(--alerte)}
+nav{display:flex;gap:6px;margin:12px 0}
+nav button{flex:1;margin:0;padding:10px 4px;font-size:.9rem;background:var(--carte);color:var(--texte);border-color:var(--ligne)}
+nav button[aria-current]{background:var(--accent);color:var(--sur);border-color:var(--accent)}
+</style>
+</head>
+<body>
+<main>
+<h1>Séance</h1>
+<nav><button data-v="p1" aria-current="step">1. Préparer</button><button data-v="p2">2. Réunion</button><button data-v="p3">3. Compte rendu</button></nav>
+<div id="p1">
+<label for="titre">Titre de la réunion</label><input id="titre">
+<label for="date">Date</label><input id="date" type="date">
+<label for="presents">Présents (un nom par ligne)</label><textarea id="presents" rows="3"></textarea>
+<label for="ordre">Ordre du jour (un point par ligne : Sujet ; minutes)</label><textarea id="ordre" rows="4" placeholder="Budget ; 10"></textarea>
+<button class="etape" data-v="p2">Passer à la réunion</button>
+</div>
+<div id="p2" hidden>
+<section id="chrono">
+<div id="sujet">Ajoutez l’ordre du jour, puis démarrez.</div>
+<div id="temps">00:00</div>
+<button id="go">Démarrer</button><button id="suivant">Point suivant</button>
+</section>
+<p><strong>Voix</strong> : prévenez les participants avant d’enregistrer.</p>
+<button id="rec">Enregistrer l’audio</button><button id="dicter">Dicter dans les notes</button>
+<p id="voix" role="status"></p>
+<audio id="lecteur" controls hidden style="width:100%"></audio>
+<a class="b" id="dl" hidden>Télécharger l’audio</a>
+<label for="notes">Notes</label><textarea id="notes" rows="5"></textarea>
+<label for="decisions">Décisions (une par ligne)</label><textarea id="decisions" rows="3"></textarea>
+<label for="actions">Actions (une par ligne : Qui ; quoi ; échéance)</label><textarea id="actions" rows="3"></textarea>
+<button class="etape" data-v="p3">Terminer la réunion</button>
+</div>
+<div id="p3" hidden>
+<button id="cr">Créer le compte rendu</button><button id="neuf">Nouvelle réunion</button>
+<div id="sortie" hidden>
+<label for="rapport">Compte rendu</label><textarea id="rapport" rows="14"></textarea>
+<button id="copier">Copier</button><a class="b" id="wa" target="_blank" rel="noopener">Envoyer sur WhatsApp</a>
+<span id="etat" role="status"></span>
+</div>
+</div>
+<p><small>Les informations restent enregistrées sur cet appareil.</small></p>
+</main>
+<script>
+const $=id=>document.getElementById(id);
+const champs=['titre','date','presents','ordre','notes','decisions','actions'];
+let sauve={};try{sauve=JSON.parse(localStorage.getItem('seance'))||{}}catch(e){}
+function garder(){try{localStorage.setItem('seance',JSON.stringify(Object.fromEntries(champs.map(c=>[c,$(c).value]))))}catch(e){}}
+champs.forEach(c=>{$(c).value=sauve[c]||'';$(c).addEventListener('input',garder)});
+const lignes=id=>$(id).value.split('\n').map(x=>x.trim()).filter(Boolean);
+const points=()=>lignes('ordre').map(l=>{const [s,m]=l.split(';');return{s:s.trim(),m:parseFloat(m)>0?parseFloat(m):5}});
+let i=0,reste=0,fin=0,tic=null,lance=false;
+function afficher(){
+ const s=Math.ceil(Math.abs(reste)/1000);
+ $('temps').textContent=(reste<0?'+':'')+String(Math.floor(s/60)).padStart(2,'0')+':'+String(s%60).padStart(2,'0');
+ $('temps').className=reste<=0&&lance?'fini':'';
+}
+function pause(){clearInterval(tic);tic=null;$('go').textContent=lance?'Reprendre':'Démarrer'}
+function charger(){const p=points()[i];$('sujet').textContent=`Point ${i+1} sur ${points().length} : ${p.s}`;reste=p.m*60000;lance=true;afficher()}
+function partir(){fin=Date.now()+reste;tic=setInterval(()=>{reste=fin-Date.now();afficher()},250);$('go').textContent='Pause'}
+$('go').onclick=()=>{
+ if(tic){reste=fin-Date.now();pause();return}
+ if(!points().length){$('sujet').textContent='Ajoutez d’abord un point à l’ordre du jour.';return}
+ if(!lance){i=0;charger()}partir();
+};
+$('suivant').onclick=()=>{
+ if(!lance)return;pause();
+ if(i+1>=points().length){lance=false;reste=0;i=0;afficher();$('sujet').textContent='Ordre du jour terminé.';$('go').textContent='Démarrer';return}
+ i++;charger();partir();
+};
+let magneto=null,dictee=null,morceaux=[];
+const dire=t=>$('voix').textContent=t;
+function oublier(){$('lecteur').hidden=$('dl').hidden=true;$('lecteur').removeAttribute('src')}
+$('rec').onclick=async()=>{
+ if(magneto){if(magneto.state!=='inactive')magneto.stop();return}
+ if(dictee){dire('Arrêtez d’abord la dictée.');return}
+ try{
+  $('rec').disabled=true;
+  const flux=await navigator.mediaDevices.getUserMedia({audio:true});
+  magneto=new MediaRecorder(flux);morceaux=[];oublier();
+  magneto.ondataavailable=e=>morceaux.push(e.data);
+  magneto.onstop=()=>{
+   const son=new Blob(morceaux,{type:magneto.mimeType}),url=URL.createObjectURL(son);
+   flux.getTracks().forEach(t=>t.stop());magneto=null;
+   $('lecteur').src=$('dl').href=url;$('dl').download='reunion.'+(son.type.includes('mp4')?'m4a':'webm');
+   $('lecteur').hidden=$('dl').hidden=false;$('rec').textContent='Enregistrer l’audio';
+   dire('Enregistrement terminé. Téléchargez-le avant de fermer la page.');
+  };
+  magneto.start(1000);$('rec').textContent='Arrêter l’enregistrement';dire('Enregistrement en cours…');
+ }catch(e){magneto=null;dire('Micro indisponible. Autorisez-le, ou ouvrez le site en HTTPS dans Chrome.')}
+ $('rec').disabled=false;
+};
+$('dicter').onclick=()=>{
+ if(dictee){const d=dictee;dictee=null;d.stop();$('dicter').textContent='Dicter dans les notes';dire('Dictée arrêtée.');return}
+ if(magneto){dire('Arrêtez d’abord l’enregistrement.');return}
+ const R=window.SpeechRecognition||window.webkitSpeechRecognition;
+ if(!R){dire('La dictée n’est pas disponible dans ce navigateur.');return}
+ const d=new R();d.lang='fr-FR';d.continuous=true;
+ d.onresult=e=>{for(let k=e.resultIndex;k<e.results.length;k++)if(e.results[k].isFinal){$('notes').value+=($('notes').value?'\n':'')+e.results[k][0].transcript.trim();garder()}};
+ d.onerror=e=>{if(e.error!=='no-speech'){dictee=null;$('dicter').textContent='Dicter dans les notes';dire('Dictée interrompue : vérifiez le micro et la connexion.')}};
+ d.onend=()=>{if(dictee===d){try{d.start()}catch(e){}}};
+ try{d.start();dictee=d;$('dicter').textContent='Arrêter la dictée';dire('Parlez, le texte s’ajoute aux notes.')}catch(e){dire('Impossible de démarrer la dictée.')}
+};
+window.addEventListener('beforeunload',e=>{if(magneto||!$('dl').hidden)e.preventDefault()});
+$('cr').onclick=()=>{
+ const bloc=(t,a)=>a.length?`\n${t}\n${a.map(x=>'- '+x).join('\n')}\n`:'';
+ $('rapport').value=`COMPTE RENDU : ${$('titre').value||'Réunion'}\nDate : ${$('date').value.split('-').reverse().join('/')||'non précisée'}\n`
+ +bloc('Présents',lignes('presents'))+bloc('Ordre du jour',points().map(p=>p.s))+bloc('Notes',lignes('notes'))+bloc('Décisions',lignes('decisions'))
+ +bloc('Actions',lignes('actions').map(l=>l.split(';').map(x=>x.trim()).filter(Boolean).join(' : ')));
+ $('sortie').hidden=false;$('etat').textContent='';$('sortie').scrollIntoView();
+};
+$('copier').onclick=async()=>{
+ try{await navigator.clipboard.writeText($('rapport').value);$('etat').textContent='Compte rendu copié.'}
+ catch(e){$('rapport').select();$('etat').textContent='Texte sélectionné : copiez-le.'}
+};
+$('wa').onclick=()=>{$('wa').href='https://wa.me/?text='+encodeURIComponent($('rapport').value)};
+$('neuf').onclick=()=>{
+ const b=$('neuf');
+ if(!b.dataset.sur){b.dataset.sur=1;b.textContent='Toucher encore pour tout effacer';setTimeout(()=>{delete b.dataset.sur;b.textContent='Nouvelle réunion'},3000);return}
+ if(magneto||dictee){dire('Arrêtez d’abord l’audio ou la dictée.');return}
+ oublier();dire('');
+ champs.forEach(c=>$(c).value='');garder();lance=false;reste=0;i=0;pause();afficher();
+ $('sujet').textContent='Ajoutez l’ordre du jour, puis démarrez.';$('sortie').hidden=true;delete b.dataset.sur;b.textContent='Nouvelle réunion';
+};
+function aller(v){
+ ['p1','p2','p3'].forEach(x=>$(x).hidden=x!==v);
+ document.querySelectorAll('nav button').forEach(b=>b.dataset.v===v?b.setAttribute('aria-current','step'):b.removeAttribute('aria-current'));
+ scrollTo(0,0);
+}
+document.querySelectorAll('[data-v]').forEach(b=>b.onclick=()=>aller(b.dataset.v));
+let veille=null,sonne=false;
+setInterval(async()=>{
+ if(tic&&reste<=0&&!sonne){sonne=true;navigator.vibrate&&navigator.vibrate([300,150,300])}
+ if(reste>0)sonne=false;
+ const actif=tic||magneto||dictee;
+ try{
+  if(actif&&(!veille||veille.released)&&!document.hidden&&navigator.wakeLock)veille=await navigator.wakeLock.request('screen');
+  else if(!actif&&veille&&!veille.released)await veille.release();
+ }catch(e){}
+},1000);
+</script>
+</body>
+</html>
