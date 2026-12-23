@@ -32,21 +32,29 @@ nav button[aria-current]{background:var(--accent);color:var(--sur);border-color:
 <div id="p1">
 <label for="titre">Titre de la réunion</label><input id="titre">
 <label for="date">Date</label><input id="date" type="date">
-<label for="presents">Présents (un nom par ligne)</label><textarea id="presents" rows="3"></textarea>
-<label for="ordre">Ordre du jour (un point par ligne : Sujet ; minutes)</label><textarea id="ordre" rows="4" placeholder="Budget ; 10"></textarea>
+<label for="presents">Présents (facultatif, un nom par ligne)</label><textarea id="presents" rows="3"></textarea>
+<label for="ordre">Ordre du jour (facultatif : Sujet ; minutes)</label><textarea id="ordre" rows="4" placeholder="Budget ; 10"></textarea>
 <button class="etape" data-v="p2">Passer à la réunion</button>
 </div>
 <div id="p2" hidden>
+<section id="voixbox">
+<div>Durée de l’enregistrement</div>
+<div id="duree" style="font-size:4rem;font-weight:800;font-variant-numeric:tabular-nums">00:00</div>
+<p><small>Prévenez les participants avant d’enregistrer.</small></p>
+<button id="rec">Enregistrer l’audio</button><button id="dicter">Dicter dans les notes</button>
+<p id="voix" role="status"></p>
+<audio id="lecteur" controls hidden style="width:100%"></audio>
+<a class="b" id="dl" hidden>Télécharger l’audio</a>
+<label for="fichier">Ou choisir un audio du téléphone</label><input type="file" id="fichier" accept="audio/*">
+<button id="trans">Transcrire et préparer le compte rendu</button>
+</section>
+<details><summary>Chronomètre de l’ordre du jour</summary>
 <section id="chrono">
 <div id="sujet">Ajoutez l’ordre du jour, puis démarrez.</div>
 <div id="temps">00:00</div>
 <button id="go">Démarrer</button><button id="suivant">Point suivant</button>
 </section>
-<p><strong>Voix</strong> : prévenez les participants avant d’enregistrer.</p>
-<button id="rec">Enregistrer l’audio</button><button id="dicter">Dicter dans les notes</button>
-<p id="voix" role="status"></p>
-<audio id="lecteur" controls hidden style="width:100%"></audio>
-<a class="b" id="dl" hidden>Télécharger l’audio</a>
+</details>
 <label for="notes">Notes</label><textarea id="notes" rows="5"></textarea>
 <label for="decisions">Décisions (une par ligne)</label><textarea id="decisions" rows="3"></textarea>
 <label for="actions">Actions (une par ligne : Qui ; quoi ; échéance)</label><textarea id="actions" rows="3"></textarea>
@@ -89,11 +97,13 @@ $('suivant').onclick=()=>{
  if(i+1>=points().length){lance=false;reste=0;i=0;afficher();$('sujet').textContent='Ordre du jour terminé.';$('go').textContent='Démarrer';return}
  i++;charger();partir();
 };
-let magneto=null,dictee=null,morceaux=[];
+let magneto=null,dictee=null,morceaux=[],audio=null,occupe=false,compteur=null,modele=null;
+const mmss=n=>String(Math.floor(n/60)).padStart(2,'0')+':'+String(n%60).padStart(2,'0');
 const dire=t=>$('voix').textContent=t;
-function oublier(){$('lecteur').hidden=$('dl').hidden=true;$('lecteur').removeAttribute('src')}
+function oublier(){audio=null;$('duree').textContent='00:00';$('lecteur').hidden=$('dl').hidden=true;$('lecteur').removeAttribute('src')}
 $('rec').onclick=async()=>{
  if(magneto){if(magneto.state!=='inactive')magneto.stop();return}
+ if(occupe){dire('Transcription en cours, patientez.');return}
  if(dictee){dire('Arrêtez d’abord la dictée.');return}
  try{
   $('rec').disabled=true;
@@ -102,12 +112,13 @@ $('rec').onclick=async()=>{
   magneto.ondataavailable=e=>morceaux.push(e.data);
   magneto.onstop=()=>{
    const son=new Blob(morceaux,{type:magneto.mimeType}),url=URL.createObjectURL(son);
-   flux.getTracks().forEach(t=>t.stop());magneto=null;
+   flux.getTracks().forEach(t=>t.stop());magneto=null;audio=son;clearInterval(compteur);
    $('lecteur').src=$('dl').href=url;$('dl').download='reunion.'+(son.type.includes('mp4')?'m4a':'webm');
    $('lecteur').hidden=$('dl').hidden=false;$('rec').textContent='Enregistrer l’audio';
    dire('Enregistrement terminé. Téléchargez-le avant de fermer la page.');
   };
-  magneto.start(1000);$('rec').textContent='Arrêter l’enregistrement';dire('Enregistrement en cours…');
+  magneto.start(1000);const debut=Date.now();
+  compteur=setInterval(()=>$('duree').textContent=mmss(Math.floor((Date.now()-debut)/1000)),500);$('rec').textContent='Arrêter l’enregistrement';dire('Enregistrement en cours…');
  }catch(e){magneto=null;dire('Micro indisponible. Autorisez-le, ou ouvrez le site en HTTPS dans Chrome.')}
  $('rec').disabled=false;
 };
@@ -123,6 +134,40 @@ $('dicter').onclick=()=>{
  try{d.start();dictee=d;$('dicter').textContent='Arrêter la dictée';dire('Parlez, le texte s’ajoute aux notes.')}catch(e){dire('Impossible de démarrer la dictée.')}
 };
 window.addEventListener('beforeunload',e=>{if(magneto||!$('dl').hidden)e.preventDefault()});
+$('fichier').onchange=e=>{
+ const f=e.target.files[0];
+ if(!f||magneto||occupe)return;
+ oublier();audio=f;$('lecteur').src=URL.createObjectURL(f);$('lecteur').hidden=false;
+ $('lecteur').onloadedmetadata=()=>{const d=$('lecteur').duration;if(isFinite(d))$('duree').textContent=mmss(Math.round(d))};
+ dire('Audio prêt à transcrire.');e.target.value='';
+};
+$('trans').onclick=async()=>{
+ if(occupe)return;
+ if(magneto||dictee){dire('Arrêtez d’abord l’enregistrement ou la dictée.');return}
+ if(!audio){dire('Enregistrez ou choisissez d’abord un audio.');return}
+ const source=audio;occupe=true;$('trans').disabled=true;
+ try{
+  if(!modele){
+   dire('Préparation (le premier téléchargement est lourd, utilisez le Wi-Fi)…');
+   const {pipeline}=await import('https://cdn.jsdelivr.net/npm/@huggingface/transformers@3.7.1');
+   modele=await pipeline('automatic-speech-recognition','Xenova/whisper-base',{dtype:'q8',progress_callback:x=>{if(x.status==='progress')dire(`Téléchargement : ${x.file} ${Math.round(x.progress)} %`)}});
+  }
+  dire('Transcription en cours. Gardez la page ouverte, cela peut être long…');
+  const ctx=new AudioContext({sampleRate:16000});
+  const son=await ctx.decodeAudioData(await source.arrayBuffer());ctx.close();
+  const r=await modele(son.getChannelData(0),{language:'french',task:'transcribe',chunk_length_s:30,stride_length_s:5});
+  const texte=r.text.trim();
+  if(!texte)throw new Error('vide');
+  const phrases=texte.split(/(?<=[.!?])\s+/);
+  const ajouter=(id,l)=>{if(l.length){$(id).value=[$(id).value.trim(),...l].filter(Boolean).join('\n')}};
+  ajouter('notes',phrases);
+  ajouter('decisions',phrases.filter(x=>/décid|convenu|validé|retenu|adopté/i.test(x)));
+  ajouter('actions',phrases.filter(x=>/\b(doit|devra|devons|se charge|s.occupe)/i.test(x)));
+  garder();dire('Transcription terminée. Vérifiez le texte.');
+  $('cr').click();aller('p3');
+ }catch(e){dire('Transcription impossible. Vérifiez la connexion, essayez un audio plus court et utilisez Chrome sur GitHub Pages.')}
+ occupe=false;$('trans').disabled=false;
+};
 $('cr').onclick=()=>{
  const bloc=(t,a)=>a.length?`\n${t}\n${a.map(x=>'- '+x).join('\n')}\n`:'';
  $('rapport').value=`COMPTE RENDU : ${$('titre').value||'Réunion'}\nDate : ${$('date').value.split('-').reverse().join('/')||'non précisée'}\n`
@@ -138,7 +183,7 @@ $('wa').onclick=()=>{$('wa').href='https://wa.me/?text='+encodeURIComponent($('r
 $('neuf').onclick=()=>{
  const b=$('neuf');
  if(!b.dataset.sur){b.dataset.sur=1;b.textContent='Toucher encore pour tout effacer';setTimeout(()=>{delete b.dataset.sur;b.textContent='Nouvelle réunion'},3000);return}
- if(magneto||dictee){dire('Arrêtez d’abord l’audio ou la dictée.');return}
+ if(magneto||dictee||occupe){dire('Arrêtez d’abord l’audio ou la dictée.');return}
  oublier();dire('');
  champs.forEach(c=>$(c).value='');garder();lance=false;reste=0;i=0;pause();afficher();
  $('sujet').textContent='Ajoutez l’ordre du jour, puis démarrez.';$('sortie').hidden=true;delete b.dataset.sur;b.textContent='Nouvelle réunion';
@@ -153,7 +198,7 @@ let veille=null,sonne=false;
 setInterval(async()=>{
  if(tic&&reste<=0&&!sonne){sonne=true;navigator.vibrate&&navigator.vibrate([300,150,300])}
  if(reste>0)sonne=false;
- const actif=tic||magneto||dictee;
+ const actif=tic||magneto||dictee||occupe;
  try{
   if(actif&&(!veille||veille.released)&&!document.hidden&&navigator.wakeLock)veille=await navigator.wakeLock.request('screen');
   else if(!actif&&veille&&!veille.released)await veille.release();
