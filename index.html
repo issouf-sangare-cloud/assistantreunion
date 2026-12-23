@@ -33,7 +33,7 @@ nav button[aria-current]{background:var(--accent);color:var(--sur);border-color:
 <label for="titre">Titre de la réunion</label><input id="titre">
 <label for="date">Date</label><input id="date" type="date">
 <label for="presents">Présents (facultatif, un nom par ligne)</label><textarea id="presents" rows="3"></textarea>
-<label for="ordre">Ordre du jour (facultatif : Sujet ; minutes)</label><textarea id="ordre" rows="4" placeholder="Budget ; 10"></textarea>
+<label for="ordre">Ordre du jour (facultatif, un point par ligne)</label><textarea id="ordre" rows="4" placeholder="Budget"></textarea>
 <button class="etape" data-v="p2">Passer à la réunion</button>
 </div>
 <div id="p2" hidden>
@@ -48,7 +48,7 @@ nav button[aria-current]{background:var(--accent);color:var(--sur);border-color:
 <label for="fichier">Ou choisir un audio du téléphone</label><input type="file" id="fichier" accept="audio/*">
 <button id="trans">Transcrire et préparer le compte rendu</button>
 </section>
-<details><summary>Chronomètre de l’ordre du jour</summary>
+<details hidden><summary>Chronomètre de l’ordre du jour</summary>
 <section id="chrono">
 <div id="sujet">Ajoutez l’ordre du jour, puis démarrez.</div>
 <div id="temps">00:00</div>
