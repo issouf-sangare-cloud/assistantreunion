@@ -44,7 +44,7 @@ button,a.b{border-radius:999px;padding:13px 20px}
 .etape,#cr,#rec,#trans{display:block;width:100%;margin:14px 0 0}
 #rec{background:var(--corail);border-color:var(--corail);padding:18px;font-size:1.1rem}
 #rec::before{content:"● "}
-#dicter,#neuf,#trans{background:transparent;color:var(--accent)}
+#dicter,#neuf,#trans,#precis{background:transparent;color:var(--accent)}
 #duree{color:var(--accent);letter-spacing:-.04em}
 audio{margin-top:8px}
 </style>
@@ -73,7 +73,7 @@ audio{margin-top:8px}
 <audio id="lecteur" controls hidden style="width:100%"></audio>
 <a class="b" id="dl" hidden>Télécharger l’audio</a>
 <label for="fichier">Ou choisir un audio du téléphone</label><input type="file" id="fichier" accept="audio/*">
-<button id="trans">Préparer le compte rendu</button>
+<button id="precis">Corriger avec la transcription précise</button><button id="trans">Préparer le compte rendu</button>
 </section>
 <details hidden><summary>Chronomètre de l’ordre du jour</summary>
 <section id="chrono">
@@ -134,18 +134,20 @@ const dire=t=>$('voix').textContent=t;
 // Transcription dans un « worker » : la page reste utilisable pendant le calcul
 const code=`let m,file=Promise.resolve();
 onmessage=e=>{file=file.then(async()=>{
- const {id,son}=e.data;
+ const {id,son,nom}=e.data;
  try{
-  if(!m){
+  if(!m||m.nom!==nom){
+   if(m)await m.f.dispose();m=null;
    const {pipeline}=await import('https://cdn.jsdelivr.net/npm/@huggingface/transformers@3.7.1');
-   m=await pipeline('automatic-speech-recognition','Xenova/whisper-base',{dtype:'q8',progress_callback:x=>{if(x.status==='progress')postMessage({charge:Math.round(x.progress)})}});
+   const f=await pipeline('automatic-speech-recognition','Xenova/whisper-'+nom,{dtype:'q8',progress_callback:x=>{if(x.status==='progress')postMessage({charge:Math.round(x.progress)})}});
+   m={f,nom};
   }
-  const r=await m(son,{language:'french',task:'transcribe',chunk_length_s:30,stride_length_s:5});
+  const r=await m.f(son,{language:'french',task:'transcribe',chunk_length_s:30,stride_length_s:5});
   postMessage({id,texte:r.text.trim()});
  }catch(err){postMessage({id,erreur:true})}
 })}`;
 let ouvrier=null,numero=0,attente=new Map(),segment=null,direct=false,minuterie=null,echecs=0,transcrit=false;
-async function transcrire(blob){
+async function transcrire(blob,nom='base'){
  const ctx=new AudioContext({sampleRate:16000});
  let son;try{son=(await ctx.decodeAudioData(await blob.arrayBuffer())).getChannelData(0).slice()}finally{ctx.close()}
  if(!ouvrier){
@@ -156,15 +158,16 @@ async function transcrire(blob){
   };
  }
  ouvrier.onerror=()=>{attente.forEach(a=>a.non(new Error('moteur')));attente.clear();ouvrier.terminate();ouvrier=null};
- return new Promise((oui,non)=>{const id=++numero;attente.set(id,{oui,non});ouvrier.postMessage({id,son},[son.buffer])});
+ return new Promise((oui,non)=>{const id=++numero;attente.set(id,{oui,non});ouvrier.postMessage({id,son,nom},[son.buffer])});
 }
 function ranger(texte){
+ let autos=[];try{autos=JSON.parse(localStorage.getItem('seance-auto'))||[]}catch(e){}
  const phrases=texte.split(/(?<=[.!?])\s+/).filter(Boolean);
- const ajouter=(id,l)=>{if(l.length)$(id).value=[$(id).value.trim(),...l].filter(Boolean).join('\n')};
+ const ajouter=(id,l)=>{l.forEach(x=>autos.push([id,x]));if(l.length)$(id).value=[$(id).value.trim(),...l].filter(Boolean).join('\n')};
  ajouter('notes',phrases);
  ajouter('decisions',phrases.filter(x=>/décid|convenu|validé|retenu|adopté/i.test(x)));
  ajouter('actions',phrases.filter(x=>/\b(doit|devra|devons|se charge|s.occupe)/i.test(x)));
- garder();
+ garder();try{localStorage.setItem('seance-auto',JSON.stringify(autos))}catch(e){}
 }
 let file=Promise.resolve(),restants=0,rates=[];
 function enfiler(blob){
@@ -209,8 +212,8 @@ $('rec').onclick=async()=>{
    const t=Date.now(),dt=t-avant;avant=t;
    if(!magneto||magneto.state!=='recording')return;
    total+=dt;tranche+=dt;$('duree').textContent=mmss(Math.floor(total/1000));
-   if(tranche>=20000){tranche=0;const a=segment;decouper(flux);a.stop()}
-  },250);$('rec').textContent='Arrêter l’enregistrement';dire('Enregistrement en cours. Le texte arrive après environ 20 secondes.');
+   if(tranche>=30000){tranche=0;const a=segment;decouper(flux);a.stop()}
+  },250);$('rec').textContent='Arrêter l’enregistrement';dire('Enregistrement en cours. Le texte arrive après environ 30 secondes.');
  }catch(e){magneto=null;dire('Micro indisponible. Autorisez-le, ou ouvrez le site en HTTPS dans Chrome.')}
  $('rec').disabled=false;
 };
@@ -241,6 +244,19 @@ $('trans').onclick=async()=>{
  occupe=true;dire('Transcription en cours. Gardez la page ouverte…');
  try{ranger(await transcrire(audio));transcrit=true;echecs=0;dire('Transcription terminée.');$('cr').click();aller('p3')}
  catch(e){dire('Transcription impossible. Vérifiez la connexion et utilisez Chrome.')}
+ occupe=false;
+};
+$('precis').onclick=async()=>{
+ if(occupe||magneto||dictee){dire('Attendez la fin de l’enregistrement ou de la transcription.');return}
+ if(!audio){dire('Enregistrez ou choisissez d’abord un audio.');return}
+ occupe=true;dire('Transcription précise en cours. Gardez la page ouverte, c’est long…');
+ try{
+  const texte=await transcrire(audio,'small');
+  if(!texte)throw new Error('vide');
+  let autos=[];try{autos=JSON.parse(localStorage.getItem('seance-auto'))||[];localStorage.removeItem('seance-auto')}catch(e){}
+  autos.forEach(([id,x])=>{const l=$(id).value.split('\n'),k=l.indexOf(x);if(k>=0)l.splice(k,1);$(id).value=l.join('\n')});
+  ranger(texte);transcrit=true;echecs=0;rates=[];dire('Transcription précise terminée. Relisez le texte.');
+ }catch(e){dire('Échec : le texte précédent est conservé. Ce téléphone manque peut-être de mémoire.')}
  occupe=false;
 };
 $('cr').onclick=()=>{
@@ -319,7 +335,7 @@ function archiver(){
  ecrire('seance-historique',l);lister();
 }
 $('cr').addEventListener('click',archiver);lister();
-$('neuf').addEventListener('click',()=>{if(!$('neuf').dataset.sur&&!magneto&&!dictee&&!occupe){ref=Date.now();ecrire('seance-ref',ref);aGarder=false;base('readwrite',m=>m.clear()).catch(()=>{})}});
+$('neuf').addEventListener('click',()=>{if(!$('neuf').dataset.sur&&!magneto&&!dictee&&!occupe){try{localStorage.removeItem('seance-auto')}catch(e){}ref=Date.now();ecrire('seance-ref',ref);aGarder=false;base('readwrite',m=>m.clear()).catch(()=>{})}});
 // Export
 $('logo').onchange=e=>{
  const f=e.target.files[0];if(!f)return;
